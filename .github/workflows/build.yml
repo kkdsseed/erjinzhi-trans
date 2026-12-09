@@ -16,37 +16,95 @@ jobs:
       - name: Install dependencies
         shell: Rscript {0}
         run: |
-          options(repos = c(CRAN = "https://cloud.r-project.org"))
-          options(install.packages.compile.from.source = "always")
-          pkgs <- c("Rcpp", "RcppArmadillo", "foreach",
-                    "doParallel", "CompQuadForm",
-                    "matlab", "pracma", "Matrix")
-          missing <- pkgs[!sapply(pkgs, requireNamespace,
-                                  quietly = TRUE)]
-          if (length(missing)) install.packages(missing)
-          stopifnot(all(sapply(pkgs, requireNamespace,
-                               quietly = TRUE)))
+          options(repos = c(
+            CRAN = "https://packagemanager.posit.co/cran/2025-04-15"
+          ))
 
-      - name: Build SPARK
+          pkgs <- c(
+            "Rcpp",
+            "RcppArmadillo",
+            "foreach",
+            "doParallel",
+            "CompQuadForm",
+            "matlab",
+            "pracma",
+            "Matrix"
+          )
+
+          missing <- pkgs[!sapply(
+            pkgs, requireNamespace, quietly = TRUE
+          )]
+
+          if (length(missing)) {
+            install.packages(missing, type = "source")
+          }
+
+          stopifnot(all(sapply(
+            pkgs, requireNamespace, quietly = TRUE
+          )))
+
+          sessionInfo()
+
+      - name: Download SPARK source
         run: |
           git clone --depth 1 https://github.com/xzhoulab/SPARK.git SPARK-src
-          R.exe CMD INSTALL --build SPARK-src
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C SPARK-src rev-parse HEAD
+
+      - name: Remove old compiled files
+        run: |
+          Get-ChildItem -Path "SPARK-src/src" -Recurse -File |
+            Where-Object {
+              $_.Extension -in @(".o", ".so", ".dll", ".obj", ".a")
+            } |
+            ForEach-Object {
+              Write-Host "Removing $($_.FullName)"
+              Remove-Item $_.FullName -Force
+            }
+
+          Get-ChildItem -Path "SPARK-src/src"
+
+      - name: Build clean Windows binary
+        run: |
+          R.exe CMD INSTALL --preclean --build SPARK-src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem SPARK_*.zip
 
       - name: Test SPARK
         shell: Rscript {0}
         run: |
           library(SPARK)
+          library(Matrix)
+
           print(packageVersion("SPARK"))
+
           set.seed(123)
           xy <- cbind(runif(100), runif(100))
-          x <- matrix(rpois(2000, 3), 20, 100)
-          rownames(x) <- paste0("gene", 1:20)
-          res <- sparkx(x, xy, numCores = 1,
-                        option = "single")
-          stopifnot(nrow(res$res_mtest) == 20)
+          x <- Matrix(
+            matrix(rpois(2000, 3), 20, 100),
+            sparse = TRUE
+          )
 
-      - name: Upload binary
+          rownames(x) <- paste0("gene", 1:20)
+          colnames(x) <- paste0("spot", 1:100)
+          rownames(xy) <- colnames(x)
+
+          res <- sparkx(
+            x, xy,
+            numCores = 1,
+            option = "single",
+            verbose = FALSE
+          )
+
+          print(res$res_mtest)
+          stopifnot(nrow(res$res_mtest) == 20)
+          stopifnot(all(is.finite(
+            res$res_mtest$adjustedPval
+          )))
+
+          cat("SPARK-X TEST PASSED\n")
+
+      - name: Upload Windows binary
         uses: actions/upload-artifact@v4
         with:
           name: SPARK-Windows-R-4.4.3
