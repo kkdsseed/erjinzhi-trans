@@ -1,0 +1,65 @@
+name: Build BiocParallel Windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: '4.4.3'
+
+      - name: Install dependencies
+        shell: Rscript {0}
+        run: |
+          options(repos = c(
+            CRAN = "https://packagemanager.posit.co/cran/2025-04-15"
+          ))
+          pkgs <- c("futile.logger", "snow",
+                    "BH", "cpp11", "codetools")
+          missing <- pkgs[!sapply(pkgs, requireNamespace,
+                                  quietly = TRUE)]
+          if (length(missing)) {
+            install.packages(missing, type = "source")
+          }
+          stopifnot(all(sapply(pkgs, requireNamespace,
+                               quietly = TRUE)))
+
+      - name: Download BiocParallel
+        shell: Rscript {0}
+        run: |
+          download.file(
+            "https://bioconductor.posit.co/packages/3.20/bioc/src/contrib/BiocParallel_1.40.2.tar.gz",
+            "BiocParallel_1.40.2.tar.gz",
+            mode = "wb"
+          )
+
+      - name: Build Windows binary
+        run: |
+          R.exe CMD INSTALL --build BiocParallel_1.40.2.tar.gz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test BiocParallel
+        shell: Rscript {0}
+        run: |
+          library(BiocParallel)
+          print(packageVersion("BiocParallel"))
+
+          result <- bplapply(
+            1:4,
+            function(x) x^2,
+            BPPARAM = SnowParam(2, type = "SOCK")
+          )
+
+          print(result)
+          stopifnot(all(unlist(result) == c(1,4,9,16)))
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: BiocParallel-Windows-R-4.4.3
+          path: BiocParallel_*.zip
+          if-no-files-found: error
